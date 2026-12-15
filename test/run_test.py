@@ -8,6 +8,7 @@ import os.path
 import secrets
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -396,6 +397,44 @@ class test_run(unittest.TestCase):
             # Delete the container so that the tmpfs is unmounted
             # before we delete root_dir
             self.delete()
+
+    def test_create_missing_cwd(self):
+        # A missing working directory is created, as runc and crun do
+        with tempfile.TemporaryDirectory() as root_dir:
+            shutil.copytree("/rescue", os.path.join(root_dir, "rescue"))
+            c = self.config()
+            c["root"]["path"] = root_dir
+            c["process"]["cwd"] = "/work/space"
+            c["process"]["args"] = ["sh", "-c", "pwd"]
+            c["process"]["env"] = ["PATH=/rescue"]
+            ret, out, _ = self.run_with_config(c)
+            self.assertEqual(ret, 0)
+            self.assertEqual(out, "/work/space\n")
+            umask = os.umask(0)
+            os.umask(umask)
+            for path in ["work", "work/space"]:
+                mode = os.stat(os.path.join(root_dir, path)).st_mode
+                self.assertEqual(stat.S_IMODE(mode), 0o755 & ~umask)
+
+    def test_readonly_root_missing_cwd(self):
+        # A working directory that can't be created fails create, not
+        # start
+        with tempfile.TemporaryDirectory() as root_dir:
+            shutil.copytree("/rescue", os.path.join(root_dir, "rescue"))
+            c = self.config()
+            c["root"]["path"] = root_dir
+            c["root"]["readonly"] = True
+            c["process"]["cwd"] = "/missing"
+            c["process"]["args"] = ["sh", "-c", "pwd"]
+            c["process"]["env"] = ["PATH=/rescue"]
+            with tempfile.TemporaryDirectory() as bundle_dir:
+                with open(os.path.join(bundle_dir, "config.json"), "w") as f:
+                    json.dump(c, f)
+                pid, stdout, stderr = self.create(bundle_dir, expected_ret=1)
+                stdout.close()
+                stderr.close()
+                self.assertEqual(pid, -1)
+            self.assertFalse(os.path.exists(os.path.join(root_dir, "missing")))
 
     # setup is a function which is called to initialise the root, destination is
     # the path inside the root for our mount and real_destination is the path
